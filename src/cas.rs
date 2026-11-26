@@ -186,8 +186,20 @@ pub struct CasInner<K> {
     pub(crate) paths: paths::DbPaths,
     pub(crate) index: Index<K>,
     pub(crate) cas_manager: Arc<CasManager>,
-    _lockfile: File,
+    /// Declared after `index`, so the WAL is closed before the lock goes.
+    _lock: StoreLock,
     datasync_channel: Option<std::sync::mpsc::Sender<File>>,
+}
+
+/// The store's `LOCK` file, locked while the store is open.
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        // A process another thread forks shares the lock until it execs, so
+        // closing this descriptor alone can leave the store locked.
+        let _ = self.0.unlock();
+    }
 }
 
 impl<K> CasInner<K>
@@ -220,6 +232,7 @@ where
             })?;
 
         lockfile.try_lock().map_err(|_e| LibError::AlreadyOpened)?;
+        let lock = StoreLock(lockfile);
 
         // Load or create settings
         let settings_persister = SettingsPersister::new(paths.settings_path().to_path_buf());
@@ -280,7 +293,7 @@ where
             }
         };
 
-        Ok(Self { paths, index, cas_manager, _lockfile: lockfile, datasync_channel })
+        Ok(Self { paths, index, cas_manager, _lock: lock, datasync_channel })
     }
 
     /// Start a new transaction for the given key.

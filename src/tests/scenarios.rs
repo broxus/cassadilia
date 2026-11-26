@@ -806,3 +806,44 @@ fn regression_put_same_content_should_not_delete_blob() {
     assert!(got.is_ok(), "unexpected error: {:?}", got);
     assert_eq!(got.unwrap().unwrap(), bytes::Bytes::from_static(data));
 }
+
+/// A child process another thread spawns holds a copy of the lock's
+/// descriptor until it execs; a dropped store must still be free to reopen.
+#[test]
+fn reopens_while_another_thread_spawns_processes() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Stops the spawning thread however the loop ends, so the scope joins.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let stopped = AtomicBool::new(false);
+    let failed = std::thread::scope(|scope| -> Result<usize> {
+        scope.spawn(|| {
+            while !stopped.load(Ordering::Relaxed) {
+                std::process::Command::new("true").status().expect("spawn true");
+            }
+        });
+        let _stop = Stop(&stopped);
+        let mut failed = 0;
+        for _ in 0..200 {
+            let dir = tempdir()?;
+            {
+                let _first = Cas::<String>::open(dir.path(), Config::default())?;
+            }
+            match Cas::<String>::open(dir.path(), Config::default()) {
+                Err(LibError::AlreadyOpened) => failed += 1,
+                reopened => {
+                    reopened?;
+                }
+            }
+        }
+        Ok(failed)
+    })?;
+    assert_eq!(failed, 0, "a dropped store stayed locked in {failed} of 200 reopens");
+    Ok(())
+}
