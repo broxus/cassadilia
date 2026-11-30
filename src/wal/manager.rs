@@ -244,7 +244,7 @@ impl WalManager {
         assert_ne!(op_version, 0);
         // Op versions start at FIRST_OP_VERSION, but segment IDs start at 0
         // So op version 1-N maps to segment 0, N+1-2N maps to segment 1, etc.
-        (op_version.saturating_sub(1)) / self.num_ops_per_wal.get()
+        (op_version.saturating_sub(1)) / self.num_ops_per_wal
     }
 
     fn has_written_ops(&self) -> bool {
